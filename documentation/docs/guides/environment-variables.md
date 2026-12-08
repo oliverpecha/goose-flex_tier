@@ -47,6 +47,9 @@ These variables are needed when using custom endpoints, enterprise deployments, 
 | `GOOSE_PROVIDER__HOST` | Custom API endpoint for the provider | URL (e.g., "https://api.openai.com") | Provider-specific default |
 | `GOOSE_PROVIDER__API_KEY` | Authentication key for the provider | API key string | None |
 | `GEMINI3_THINKING_LEVEL` | Sets the [thinking level](/docs/getting-started/providers#gemini-3-thinking-levels) for Gemini 3 models globally | `low`, `high` | `low` |
+| `GOOGLE_SERVICE_TIER` | Service tier sent as `serviceTier` on native Gemini (`google`) requests | `flex`, `standard`, `priority` | Unset |
+| `GOOGLE_TIMEOUT` | Request timeout in seconds for native Gemini (`google`) requests | Positive integer (e.g., `900` for flex) | `600` |
+| `OPENAI_SERVICE_TIER` | Service tier sent as `service_tier` on native OpenAI (`openai`) requests | `auto`, `default`, `flex`, `priority` | Unset |
 
 **Examples**
 
@@ -310,7 +313,7 @@ These variables control security features, credential storage, and anonymous usa
 
 | Variable | Purpose | Values | Default |
 |----------|---------|---------|---------|
-| `GOOSE_ALLOWLIST` | Controls which extensions can be loaded | URL for [allowed extensions](/docs/guides/allowlist) list | Unset |
+| `GOOSE_ALLOWLIST` | Launch-time policy for extension installation links; requires control of the Desktop process environment | URL for the [Desktop extension link allowlist](/docs/guides/allowlist) | Unset |
 | `GOOSE_DISABLE_KEYRING` | Disables the system keyring for secret storage | Set to any value (e.g., "1", "true", "yes") to disable. The actual value doesn't matter, only whether the variable is set. | Unset (keyring enabled) |
 | `SECURITY_PROMPT_ENABLED` | Enable [prompt injection detection](/docs/guides/security/prompt-injection-detection) to identify potentially harmful commands | true/false | false |
 | `SECURITY_PROMPT_THRESHOLD` | Sensitivity threshold for prompt injection detection (lower = stricter) | Float between 0.01 and 1.0 | 0.8 |

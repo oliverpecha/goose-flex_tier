@@ -47,6 +47,8 @@ pub struct ResponsesApiResponse {
     pub reasoning: Option<ResponseReasoningInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<ResponseUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -56,6 +58,7 @@ pub struct SummaryText {
 }
 
 fn reasoning_from_output(
+    id: Option<String>,
     summary: &[SummaryText],
     encrypted_content: Option<&str>,
 ) -> Option<MessageContentBlock> {
@@ -68,7 +71,12 @@ fn reasoning_from_output(
     if text.is_empty() && encrypted_content.is_empty() {
         None
     } else {
-        Some(MessageContentBlock::thinking(text, encrypted_content))
+        let id = id.filter(|s| !s.is_empty());
+        Some(MessageContentBlock::thinking_with_id(
+            text,
+            encrypted_content,
+            id,
+        ))
     }
 }
 
@@ -86,16 +94,32 @@ pub fn reasoning_input_item(
     {
         return None;
     }
+    let id = thinking.id.as_deref().filter(|s| !s.is_empty());
+    // Azure Foundry rejects replayed reasoning items that omit `id` with HTTP 400.
+    // Skip reasoning items from older sessions persisted before `id` was captured.
+    if id.is_none()
+        && message
+            .metadata
+            .inference
+            .as_ref()
+            .is_some_and(|m| m.provider == "azure_foundry")
+    {
+        return None;
+    }
     let summary: Vec<Value> = if thinking.thinking.is_empty() {
         Vec::new()
     } else {
         vec![json!({ "type": "summary_text", "text": thinking.thinking })]
     };
-    Some(json!({
+    let mut item = json!({
         "type": "reasoning",
         "summary": summary,
         "encrypted_content": thinking.signature
-    }))
+    });
+    if let Some(id) = id {
+        item["id"] = json!(id);
+    }
+    Some(item)
 }
 
 pub fn is_encrypted_reasoning_error(message: &str) -> bool {
@@ -458,6 +482,8 @@ pub struct ResponseMetadata {
     pub reasoning: Option<ResponseReasoningInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incomplete_details: Option<ResponseIncompleteDetails>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -1031,11 +1057,15 @@ pub fn responses_api_to_message(response: &ResponsesApiResponse) -> anyhow::Resu
     for item in &response.output {
         match item {
             ResponseOutputItem::Reasoning {
+                id,
                 summary,
                 encrypted_content,
-                ..
             } => {
-                content.extend(reasoning_from_output(summary, encrypted_content.as_deref()));
+                content.extend(reasoning_from_output(
+                    id.clone(),
+                    summary,
+                    encrypted_content.as_deref(),
+                ));
             }
             ResponseOutputItem::Message {
                 content: msg_content,
@@ -1120,11 +1150,12 @@ fn process_streaming_output_items(
     for item in output_items {
         match item {
             ResponseOutputItemInfo::Reasoning {
+                id,
                 summary,
                 encrypted_content,
-                ..
             } => {
                 content.extend(reasoning_from_output(
+                    id,
                     &summary,
                     encrypted_content.as_deref(),
                 ));
@@ -1325,6 +1356,16 @@ where
                     let mut pu = ProviderUsage::new(model.clone(), usage);
                     pu.finish_reasons = Some(vec![response.status.clone()]);
                     pu.response_id = Some(response.id.clone());
+                    if let Some(tier) = response
+                        .service_tier
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|tier| !tier.is_empty())
+                    {
+                        pu.additional_data
+                            .get_or_insert_with(serde_json::Map::new)
+                            .insert("service_tier".to_string(), Value::String(tier.to_string()));
+                    }
                     final_usage = Some(pu);
 
                     // For complete output, use the response output items
@@ -1348,6 +1389,16 @@ where
                         .and_then(|details| details.reason.clone())
                         .unwrap_or_else(|| response.status.clone())]);
                     pu.response_id = Some(response.id.clone());
+                    if let Some(tier) = response
+                        .service_tier
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|tier| !tier.is_empty())
+                    {
+                        pu.additional_data
+                            .get_or_insert_with(serde_json::Map::new)
+                            .insert("service_tier".to_string(), Value::String(tier.to_string()));
+                    }
                     final_usage = Some(pu);
                     response_id = Some(response.id.clone());
                     output_token_limit_reached = response_reached_output_token_limit(
@@ -2162,6 +2213,7 @@ mod tests {
             }],
             reasoning: None,
             usage: None,
+            service_tier: None,
         };
 
         let message = responses_api_to_message(&response).unwrap();
@@ -2204,6 +2256,7 @@ mod tests {
             ],
             reasoning: None,
             usage: None,
+            service_tier: None,
         };
 
         let message = responses_api_to_message(&response).unwrap();
@@ -2253,6 +2306,7 @@ mod tests {
             ],
             reasoning: None,
             usage: None,
+            service_tier: None,
         };
 
         let error = responses_api_to_message(&response).unwrap_err();
@@ -2289,6 +2343,7 @@ mod tests {
                 }],
                 reasoning: None,
                 usage: None,
+                service_tier: None,
             },
             ResponsesApiResponse {
                 id: "resp_2".to_string(),
@@ -2305,6 +2360,7 @@ mod tests {
                 }],
                 reasoning: None,
                 usage: None,
+                service_tier: None,
             },
         ];
 
@@ -3704,7 +3760,7 @@ mod tests {
         let input = same["input"].as_array().unwrap();
         assert_eq!(
             input[1],
-            json!({ "type": "reasoning", "summary": [], "encrypted_content": "enc-1" })
+            json!({ "type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "enc-1" })
         );
         assert_eq!(input[2]["type"], "function_call");
 
@@ -3715,5 +3771,111 @@ mod tests {
             .iter()
             .any(|item| item["type"] == "reasoning"));
         Ok(())
+    }
+
+    #[test]
+    fn test_responses_api_to_message_preserves_reasoning_id_and_omits_when_absent(
+    ) -> anyhow::Result<()> {
+        use crate::conversation::message::InferenceMetadata;
+
+        let response: ResponsesApiResponse = serde_json::from_value(json!({
+            "id": "resp_2",
+            "object": "response",
+            "status": "completed",
+            "model": "gpt-5.6",
+            "output": [
+                {
+                    "type": "reasoning",
+                    "id": "rs_abc",
+                    "summary": [{"type": "summary_text", "text": "thought"}],
+                    "encrypted_content": "enc-abc"
+                }
+            ]
+        }))?;
+        let assistant = responses_api_to_message(&response)?.with_inference(InferenceMetadata {
+            provider: "azure_foundry".to_string(),
+            requested_model: "gpt-5.6".to_string(),
+            resolved_model: None,
+            provider_session_id: None,
+        });
+        let thinking = assistant.content[0].as_thinking().expect("thinking block");
+        assert_eq!(thinking.id.as_deref(), Some("rs_abc"));
+        assert_eq!(
+            reasoning_input_item(&assistant, thinking, "gpt-5.6"),
+            Some(json!({
+                "type": "reasoning",
+                "id": "rs_abc",
+                "summary": [{"type": "summary_text", "text": "thought"}],
+                "encrypted_content": "enc-abc"
+            }))
+        );
+
+        let legacy_assistant = Message::assistant()
+            .with_content(MessageContentBlock::thinking("thought", "enc-legacy"))
+            .with_inference(InferenceMetadata {
+                provider: "openai".to_string(),
+                requested_model: "gpt-5.6".to_string(),
+                resolved_model: None,
+                provider_session_id: None,
+            });
+        let legacy_thinking = legacy_assistant.content[0]
+            .as_thinking()
+            .expect("thinking block");
+        assert_eq!(legacy_thinking.id, None);
+        assert_eq!(
+            reasoning_input_item(&legacy_assistant, legacy_thinking, "gpt-5.6"),
+            Some(json!({
+                "type": "reasoning",
+                "summary": [{"type": "summary_text", "text": "thought"}],
+                "encrypted_content": "enc-legacy"
+            }))
+        );
+
+        let legacy_foundry_assistant = Message::assistant()
+            .with_content(MessageContentBlock::thinking("thought", "enc-legacy"))
+            .with_inference(InferenceMetadata {
+                provider: "azure_foundry".to_string(),
+                requested_model: "gpt-5.6".to_string(),
+                resolved_model: None,
+                provider_session_id: None,
+            });
+        let legacy_foundry_thinking = legacy_foundry_assistant.content[0]
+            .as_thinking()
+            .expect("thinking block");
+        assert_eq!(
+            reasoning_input_item(
+                &legacy_foundry_assistant,
+                legacy_foundry_thinking,
+                "gpt-5.6"
+            ),
+            None
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_responses_streaming_records_served_service_tier() {
+        use futures::StreamExt;
+        let events = vec![
+            Ok(r#"data: {"type":"response.completed","sequence_number":1,"response":{"id":"resp_1","object":"response","status":"completed","model":"gpt-5.4","service_tier":"priority","output":[],"usage":{"input_tokens":12,"output_tokens":8,"total_tokens":20}}}"#.to_string()),
+        ];
+        let stream = Box::pin(futures::stream::iter(events));
+        let mut msg_stream = std::pin::pin!(responses_api_to_streaming_message(stream));
+        let mut final_usage = None;
+        while let Some(item) = msg_stream.next().await {
+            let (_, usage) = item.unwrap();
+            if usage.is_some() {
+                final_usage = usage;
+            }
+        }
+        let usage = final_usage.expect("expected final usage");
+        assert_eq!(
+            usage
+                .additional_data
+                .as_ref()
+                .and_then(|d| d.get("service_tier"))
+                .and_then(Value::as_str),
+            Some("priority")
+        );
     }
 }
